@@ -13,6 +13,15 @@ from app.services.review_service import ReviewService
 router = APIRouter(prefix="/api/rides", tags=["reviews"])
 
 
+@router.get("/{ride_id}/reviews/me", response_model=ReviewResponse | None)
+async def get_my_review(
+    ride_id: uuid.UUID,
+    reviewer: User = Depends(get_current_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> Review | None:
+    return await ReviewService(session).get_my_review(ride_id, reviewer)
+
+
 @router.post(
     "/{ride_id}/reviews",
     response_model=ReviewResponse,

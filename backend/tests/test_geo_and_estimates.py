@@ -2,6 +2,7 @@ from decimal import Decimal
 import uuid
 
 import pytest
+import httpx
 from httpx import AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -15,6 +16,7 @@ from app.repositories.geo_repo import (
     GeoRepository,
 )
 from app.utils.geo import estimate_trip, haversine_km
+from app.services.routing_service import OSRMRoutingService
 
 
 async def register_and_login(
@@ -83,6 +85,50 @@ def test_haversine_and_estimate_use_configured_road_factor_and_minimum_fare():
     assert long_trip.estimated_duration_mins == 333.6
     assert long_trip.estimated_fare == Decimal("367.94")
 
+
+async def test_osrm_routing_and_haversine_fallback():
+    settings = Settings(osrm_url="https://routing.test")
+
+    async def route_response(request: httpx.Request) -> httpx.Response:
+        assert "/route/v1/driving/-74.006,40.7128;-73.9855,40.758" in str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "routes": [{
+                    "distance": 10000,
+                    "duration": 600,
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [[-74.006, 40.7128], [-73.9855, 40.758]],
+                    },
+                }],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(route_response)) as client:
+        routed = await OSRMRoutingService(settings, client).estimate_route(
+            40.7128, -74.006, 40.758, -73.9855
+        )
+    assert routed.estimate.estimated_distance_km == 10
+    assert routed.estimate.estimated_duration_mins == 10
+    assert routed.route_geometry["type"] == "LineString"
+
+    async def unavailable(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+        fallback = await OSRMRoutingService(settings, client).estimate_route(
+            40.7128, -74.006, 40.758, -73.9855
+        )
+    assert fallback.estimate.estimated_distance_km == estimate_trip(
+        40.7128, -74.006, 40.758, -73.9855, settings
+    ).estimated_distance_km
+    assert fallback.route_geometry["coordinates"] == [
+        [-74.006, 40.7128],
+        [-73.9855, 40.758],
+    ]
+
+
 async def test_estimate_endpoint_requires_auth_and_rejects_zero_distance(client: AsyncClient):
     estimate_request = {
         "pickup": {"lat": 40.7128, "lng": -74.0060},
@@ -111,6 +157,7 @@ async def test_estimate_endpoint_requires_auth_and_rejects_zero_distance(client:
     assert 5.0 < estimate.json()["estimated_distance_km"] < 7.2
     assert Decimal(estimate.json()["estimated_fare"]) >= Decimal("5.00")
     assert estimate.json()["currency"] == "usd"
+    assert estimate.json()["route_geometry"]["type"] == "LineString"
     assert same_point.status_code == 422
 
 

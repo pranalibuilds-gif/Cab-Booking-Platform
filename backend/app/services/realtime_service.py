@@ -6,6 +6,7 @@ from typing import Any
 from fastapi.encoders import jsonable_encoder
 from redis.asyncio import Redis
 
+from app.core.config import get_settings
 
 class RealtimePublisher:
     def __init__(self, redis: Redis) -> None:
@@ -82,15 +83,36 @@ class RealtimePublisher:
         candidate_driver_ids: list[uuid.UUID],
         payload: dict[str, Any],
     ) -> None:
+        timeout = get_settings().offer_timeout_secs
+        await self.redis.set(
+            f"ride:offer_deadline:{ride_id}",
+            "1",
+            ex=timeout,
+        )
         if not candidate_driver_ids:
             return
         candidate_key = f"ride:candidates:{ride_id}"
+        offered_key = f"ride:offered:{ride_id}"
         async with self.redis.pipeline(transaction=True) as pipeline:
             pipeline.sadd(candidate_key, *(str(driver_id) for driver_id in candidate_driver_ids))
-            pipeline.expire(candidate_key, 600)
+            pipeline.expire(candidate_key, 3600)
+            pipeline.sadd(offered_key, *(str(driver_id) for driver_id in candidate_driver_ids))
+            pipeline.expire(offered_key, 3600)
             await pipeline.execute()
         for driver_id in candidate_driver_ids:
             await self.publish_to_user(driver_id, "ride.offer", payload)
+
+    async def get_ride_offered_driver_ids(self, ride_id: uuid.UUID) -> set[uuid.UUID]:
+        values = await self.redis.smembers(f"ride:offered:{ride_id}")
+        return {uuid.UUID(value) for value in values}
+
+    async def claim_ride_redispatch(self, ride_id: uuid.UUID) -> bool:
+        deadline_key = f"ride:offer_deadline:{ride_id}"
+        if await self.redis.exists(deadline_key):
+            return False
+        lock_key = f"ride:redispatch_lock:{ride_id}"
+        timeout = get_settings().offer_timeout_secs
+        return await self.redis.set(lock_key, "1", nx=True, ex=timeout + 1) is not None
 
     async def close_ride_offers(
         self,
@@ -103,4 +125,4 @@ class RealtimePublisher:
         for candidate_id in candidates:
             if accepted_driver_id is None or candidate_id != str(accepted_driver_id):
                 await self.publish_to_user(candidate_id, "ride.offer_closed", payload)
-        await self.redis.delete(candidate_key)
+        await self.redis.delete(candidate_key, f"ride:offer_deadline:{ride_id}")

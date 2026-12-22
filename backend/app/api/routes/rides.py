@@ -40,7 +40,7 @@ async def estimate_ride(
     request: RideEstimateRequest,
     _user: User = Depends(get_current_active_user),
 ) -> RideEstimateResponse:
-    return create_estimate(request)
+    return await create_estimate(request)
 
 
 @router.post("", response_model=RideBookingResponse, status_code=status.HTTP_201_CREATED)

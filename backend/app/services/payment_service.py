@@ -6,21 +6,29 @@ from typing import Any
 from fastapi import HTTPException, status
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 import stripe
 
 from app.core.config import get_settings
 from app.models.payment import Payment, PaymentStatus
 from app.models.ride import Ride, RideStatus
+from app.models.webhook_event import WebhookEvent
 from app.repositories.payment_repo import PaymentRepository
 from app.repositories.ride_repo import RideRepository
 from app.repositories.geo_repo import GeoRepository
 from app.services.realtime_service import RealtimePublisher
+from app.services.ride_dispatch_service import RideOfferDispatcher
 from app.services.stripe_gateway import StripeGateway, StripeGatewayError
 
 logger = logging.getLogger(__name__)
 
 _RELEASEABLE_STATUSES = (PaymentStatus.REQUIRES_CONFIRMATION, PaymentStatus.AUTHORIZED)
-_FINAL_STATUSES = (PaymentStatus.CAPTURED, PaymentStatus.CANCELLED, PaymentStatus.FAILED)
+_FINAL_STATUSES = (
+    PaymentStatus.CAPTURED,
+    PaymentStatus.CANCELLED,
+    PaymentStatus.FAILED,
+    PaymentStatus.CAPTURE_FAILED,
+)
 
 
 def amount_to_cents(amount: Decimal | str) -> int:
@@ -50,6 +58,7 @@ class PaymentService:
         self.rides = RideRepository(session)
         self.settings = get_settings()
         self.realtime = RealtimePublisher(geo.redis) if geo is not None else None
+        self.dispatcher = RideOfferDispatcher(geo, self.realtime) if geo is not None else None
 
     async def initialize_ride_payment(self, ride: Ride) -> tuple[Payment, str]:
         cents = amount_to_cents(ride.estimated_fare)
@@ -85,9 +94,11 @@ class PaymentService:
                 amount_to_cents(ride.estimated_fare),
                 f"ride-capture-{ride.id}",
             )
-        except StripeGatewayError as exc:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Could not capture ride payment") from exc
-        payment.status = PaymentStatus.CAPTURED
+        except StripeGatewayError:
+            logger.exception("Ride %s completed but Stripe capture failed", ride.id)
+            payment.status = PaymentStatus.CAPTURE_FAILED
+        else:
+            payment.status = PaymentStatus.CAPTURED
         await self.session.flush()
         return payment
 
@@ -124,19 +135,36 @@ class PaymentService:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid Stripe webhook signature or payload") from exc
 
         event_type = _value(event, "type")
+        event_id = _value(event, "id")
+        if not isinstance(event_id, str) or not event_id or not isinstance(event_type, str):
+            return {"received": True}
+
+        inserted_event_id = await self.session.scalar(
+            pg_insert(WebhookEvent)
+            .values(event_id=event_id, event_type=event_type)
+            .on_conflict_do_nothing(index_elements=[WebhookEvent.event_id])
+            .returning(WebhookEvent.event_id)
+        )
+        if inserted_event_id is None:
+            await self.session.commit()
+            return {"received": True}
+
         data = _value(event, "data")
         payment_intent = _value(data, "object")
         payment_intent_id = _value(payment_intent, "id")
-        if not event_type or not payment_intent_id:
+        if not payment_intent_id:
+            await self.session.commit()
             return {"received": True}
 
         if event_type == "payment_intent.amount_capturable_updated":
             payment = await self.payments.get_by_payment_intent_id(payment_intent_id)
             if payment is None:
+                await self.session.commit()
                 return {"received": True}
             ride = await self.rides.get_by_id(payment.ride_id, for_update=True)
             payment = await self.payments.get_by_ride_id(payment.ride_id, for_update=True)
             if payment is None or payment.status in _FINAL_STATUSES:
+                await self.session.commit()
                 return {"received": True}
             if ride is None or ride.status == RideStatus.CANCELLED:
                 payment.status = PaymentStatus.CANCELLED
@@ -169,36 +197,12 @@ class PaymentService:
                     ride = updated
                     ride_requested = True
 
-            candidate_driver_ids: list[uuid.UUID] = []
-            if ride.status == RideStatus.REQUESTED and self.geo is not None:
+            dispatch_requested = ride.status == RideStatus.REQUESTED and self.dispatcher is not None
+            pickup = dropoff = None
+            if dispatch_requested:
                 pickup_lat, pickup_lng = await self.rides.get_point_coordinates(ride, pickup=True)
-                try:
-                    candidates = await self.geo.find_nearby_available_drivers(pickup_lat, pickup_lng)
-                except RedisError as exc:
-                    await self.session.rollback()
-                    raise HTTPException(
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                        "Nearby drivers are unavailable",
-                    ) from exc
-                candidate_driver_ids = [candidate.driver_id for candidate in candidates]
-                if candidate_driver_ids and self.realtime is not None:
-                    dropoff_lat, dropoff_lng = await self.rides.get_point_coordinates(ride, pickup=False)
-                    offer_payload = {
-                        "ride_id": str(ride.id),
-                        "pickup_lat": pickup_lat,
-                        "pickup_lng": pickup_lng,
-                        "pickup_address": ride.pickup_address,
-                        "dropoff_lat": dropoff_lat,
-                        "dropoff_lng": dropoff_lng,
-                        "dropoff_address": ride.dropoff_address,
-                        "estimated_fare": str(ride.estimated_fare),
-                        "estimated_distance_km": ride.estimated_distance_km,
-                        "estimated_duration_mins": ride.estimated_duration_mins,
-                    }
-                else:
-                    offer_payload = None
-            else:
-                offer_payload = None
+                pickup = (pickup_lat, pickup_lng)
+                dropoff = await self.rides.get_point_coordinates(ride, pickup=False)
             await self.session.commit()
             if ride_requested and self.realtime is not None:
                 try:
@@ -219,13 +223,9 @@ class PaymentService:
                         status.HTTP_503_SERVICE_UNAVAILABLE,
                         "Ride status updates are unavailable",
                     ) from exc
-            if candidate_driver_ids and self.realtime is not None and offer_payload is not None:
+            if dispatch_requested and pickup is not None and dropoff is not None and self.dispatcher is not None:
                 try:
-                    await self.realtime.dispatch_ride_offers(
-                        ride_id=ride.id,
-                        candidate_driver_ids=candidate_driver_ids,
-                        payload=offer_payload,
-                    )
+                    await self.dispatcher.dispatch(ride, pickup, dropoff)
                 except RedisError as exc:
                     logger.exception("Could not publish authorized ride offers")
                     raise HTTPException(
@@ -235,15 +235,16 @@ class PaymentService:
         elif event_type == "payment_intent.payment_failed":
             payment = await self.payments.get_by_payment_intent_id(payment_intent_id, for_update=True)
             if payment is None or payment.status in _FINAL_STATUSES:
+                await self.session.commit()
                 return {"received": True}
             if payment.status in _RELEASEABLE_STATUSES:
                 payment.status = PaymentStatus.FAILED
-                await self.session.commit()
         elif event_type == "payment_intent.canceled":
             payment = await self.payments.get_by_payment_intent_id(payment_intent_id, for_update=True)
             if payment is None or payment.status in _FINAL_STATUSES:
+                await self.session.commit()
                 return {"received": True}
             if payment.status in _RELEASEABLE_STATUSES:
                 payment.status = PaymentStatus.CANCELLED
-                await self.session.commit()
+        await self.session.commit()
         return {"received": True}

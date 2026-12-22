@@ -227,9 +227,11 @@ function DriverDashboard() {
     setError("");
     try {
       const updated = await api.cancelRide(activeRide.id, "Cancelled by driver");
-      setActiveRide(updated);
+      setActiveRide(updated.status === "REQUESTED" ? null : updated);
       setSimulating(false);
-      setMessage("Trip cancelled.");
+      setMessage(updated.status === "REQUESTED"
+        ? "Ride returned to dispatch. Your availability has been restored."
+        : "Trip cancelled.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not cancel trip");
     } finally {
@@ -261,7 +263,13 @@ function DriverDashboard() {
             <Navigation size={18} color="#7658ef" />
           </div>
           <div className="map-shell">
-            <MapPanel center={location} markers={markers} onPick={onPick} interactive={Boolean(profile?.is_online)} />
+            <MapPanel
+              center={location}
+              markers={markers}
+              onPick={onPick}
+              interactive={Boolean(profile?.is_online)}
+              routeGeometry={activeRide?.route_geometry}
+            />
           </div>
           <div className="map-caption">
             <span className="legend-item"><i className="legend-dot" style={{ "--dot": "#13a985" } as React.CSSProperties} /> Your current location</span>

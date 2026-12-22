@@ -11,7 +11,7 @@ import { TripRoute } from "@/components/TripRoute";
 import { useAuth } from "@/context/AuthContext";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import { ApiError, api } from "@/lib/api";
-import type { Coordinate, EventEnvelope, Ride, RideBooking, RideEstimate } from "@/lib/types";
+import type { Coordinate, EventEnvelope, PaymentSummary, Ride, RideBooking, RideEstimate } from "@/lib/types";
 
 const cities = [
   { name: "San Francisco", pickup: { lat: 37.7749, lng: -122.4194 }, dropoff: { lat: 37.7849, lng: -122.4094 } },
@@ -45,6 +45,9 @@ function RiderDashboard() {
   const [activeRide, setActiveRide] = useState<Ride | null>(null);
   const [booking, setBooking] = useState<RideBooking | null>(null);
   const [driverLocation, setDriverLocation] = useState<Coordinate | null>(null);
+  const [completedPayment, setCompletedPayment] = useState<PaymentSummary | null>(null);
+  const [completedPaymentError, setCompletedPaymentError] = useState("");
+  const [hasRated, setHasRated] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -122,12 +125,20 @@ function RiderDashboard() {
   }, [pickup, dropoff, activeRide]);
 
   useEffect(() => {
-    if (activeRide?.status === "COMPLETED") {
-      void api.payment(activeRide.id).catch((reason) => {
-        setError(reason instanceof Error ? reason.message : "Could not load receipt");
+    if (activeRide?.status !== "COMPLETED") return;
+    let active = true;
+    void api.payment(activeRide.id)
+      .then((payment) => { if (active) setCompletedPayment(payment); })
+      .catch((reason) => {
+        if (active) setCompletedPaymentError(reason instanceof Error ? reason.message : "Could not load payment summary");
       });
-    }
-  }, [activeRide]);
+    void api.myReview(activeRide.id)
+      .then((review) => { if (active) setHasRated(review !== null); })
+      .catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load rating status");
+      });
+    return () => { active = false; };
+  }, [activeRide?.id, activeRide?.status]);
 
   const center = activeRide
     ? { lat: activeRide.pickup_lat, lng: activeRide.pickup_lng }
@@ -184,6 +195,9 @@ function RiderDashboard() {
       });
       setBooking(result);
       setActiveRide(result);
+      setCompletedPayment(null);
+      setCompletedPaymentError("");
+      setHasRated(null);
       setNotice("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not create ride");
@@ -229,7 +243,13 @@ function RiderDashboard() {
             {!activeRide && <button className="icon-button" aria-label="Reset route" title="Reset route" onClick={() => { setPickup(null); setDropoff(null); setPickupAddress(""); setDropoffAddress(""); setEstimate(null); }}><RotateCcw size={17} /></button>}
           </div>
           <div className="map-shell">
-            <MapPanel center={center} markers={markers} onPick={choosePoint} interactive={!mapReadOnly} />
+            <MapPanel
+              center={center}
+              markers={markers}
+              onPick={choosePoint}
+              interactive={!mapReadOnly}
+              routeGeometry={activeRide?.route_geometry ?? estimate?.route_geometry}
+            />
           </div>
           <div className="map-caption">
             <span className="map-legend">
@@ -276,7 +296,21 @@ function RiderDashboard() {
               ) : activeRide.status === "PENDING_PAYMENT" ? (
                 <div className="notice" style={{ marginTop: 14 }}>This ride is waiting for card authorization. Re-open the booking in this browser session to confirm payment, or cancel to release the pending hold.</div>
               ) : null}
-              {activeRide.status === "COMPLETED" && <RatingForm rideId={activeRide.id} person="driver" />}
+              {activeRide.status === "COMPLETED" && (
+                <section className="receipt-summary" aria-label="Trip and payment summary">
+                  <p className="eyebrow">TRIP &amp; PAYMENT SUMMARY</p>
+                  <div className="metric-row">
+                    <div className="metric"><span>Estimated fare</span><strong>${Number(activeRide.estimated_fare).toFixed(2)}</strong></div>
+                    <div className="metric"><span>Final fare</span><strong>${Number(activeRide.final_fare ?? activeRide.estimated_fare).toFixed(2)}</strong></div>
+                    <div className="metric"><span>Payment status</span><strong>{completedPayment?.status ?? (completedPaymentError ? "Unavailable" : "Loading…")}</strong></div>
+                    <div className="metric"><span>Rating</span><strong>{hasRated === null ? "Loading…" : hasRated ? "Submitted" : "Not submitted"}</strong></div>
+                  </div>
+                  {completedPaymentError && <p className="form-error">{completedPaymentError}</p>}
+                </section>
+              )}
+              {activeRide.status === "COMPLETED" && hasRated === false && (
+                <RatingForm rideId={activeRide.id} person="driver" onSubmitted={() => setHasRated(true)} />
+              )}
               {activeRide.status !== "COMPLETED" && activeRide.status !== "CANCELLED" && (
                 <button className="button button-danger button-full" style={{ marginTop: 16 }} onClick={cancel} disabled={busy || activeRide.status === "IN_PROGRESS"}>
                   {busy ? "Cancelling…" : "Cancel ride"}

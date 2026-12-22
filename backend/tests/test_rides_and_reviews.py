@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 
+import pytest
 from httpx import AsyncClient
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -110,6 +111,7 @@ async def test_full_ride_lifecycle_and_location_snapshots(
     assert requested.status_code == 201, requested.text
     ride = requested.json()
     assert ride["status"] == "PENDING_PAYMENT"
+    assert ride["route_geometry"]["type"] == "LineString"
     authorized = await authorize_ride(client, ride)
     assert authorized.status_code == 200, authorized.text
 
@@ -138,6 +140,7 @@ async def test_full_ride_lifecycle_and_location_snapshots(
     assert completed.status_code == 200
     assert completed.json()["status"] == "COMPLETED"
     assert completed.json()["final_fare"] == completed.json()["estimated_fare"]
+    assert completed.json()["payment_status"] == "CAPTURED"
     assert await redis_client.sismember(DRIVERS_AVAILABLE_KEY, driver["id"])
 
     snapshots = list(
@@ -169,6 +172,12 @@ async def test_full_ride_lifecycle_and_location_snapshots(
         json={"rating": 4, "comment": "Good rider"},
     )
     assert rider_review.status_code == 201, rider_review.text
+    saved_review = await client.get(
+        f"/api/rides/{ride['id']}/reviews/me",
+        headers=headers(rider_token),
+    )
+    assert saved_review.status_code == 200
+    assert saved_review.json()["rating"] == 5
     assert driver_review.status_code == 201, driver_review.text
 
     duplicate = await client.post(
@@ -186,6 +195,66 @@ async def test_full_ride_lifecycle_and_location_snapshots(
     assert driver_user.rating_avg == 5.0
     assert rider_user.rating_count == 1
     assert rider_user.rating_avg == 4.0
+
+
+@pytest.mark.parametrize("arrive_first", [False, True])
+async def test_driver_cancellation_requeues_ride_without_releasing_authorization(
+    arrive_first: bool,
+    client: AsyncClient,
+    redis_client: Redis,
+    authorize_ride,
+):
+    rider, rider_token = await register_and_login(
+        client,
+        email=f"requeue-rider-{arrive_first}@example.com",
+        phone="+15553000011" if arrive_first else "+15553000010",
+        role="RIDER",
+    )
+    driver, driver_token = await make_online_driver(
+        client,
+        email=f"requeue-driver-{arrive_first}@example.com",
+        phone="+15553000013" if arrive_first else "+15553000012",
+        plate=f"REQUEUE-{int(arrive_first)}",
+        lat=19.99,
+        lng=73.78,
+    )
+    created = await client.post(
+        "/api/rides",
+        headers=headers(rider_token),
+        json={
+            "pickup": {"lat": 19.99, "lng": 73.78},
+            "pickup_address": "Pickup",
+            "dropoff": {"lat": 20.0, "lng": 73.79},
+            "dropoff_address": "Dropoff",
+        },
+    )
+    ride = created.json()
+    assert created.status_code == 201, created.text
+    assert (await authorize_ride(client, ride)).status_code == 200
+    assert (await client.post(
+        f"/api/rides/{ride['id']}/accept",
+        headers=headers(driver_token),
+    )).status_code == 200
+    if arrive_first:
+        assert (await client.post(
+            f"/api/rides/{ride['id']}/arrive",
+            headers=headers(driver_token),
+        )).status_code == 200
+
+    requeued = await client.post(
+        f"/api/rides/{ride['id']}/cancel",
+        headers=headers(driver_token),
+        json={"reason": "Unable to continue"},
+    )
+    payment = await client.get(
+        f"/api/rides/{ride['id']}/payment",
+        headers=headers(rider_token),
+    )
+    assert requeued.status_code == 200, requeued.text
+    assert requeued.json()["status"] == "REQUESTED"
+    assert requeued.json()["driver_id"] is None
+    assert payment.json()["status"] == "AUTHORIZED"
+    assert await redis_client.sismember(DRIVERS_AVAILABLE_KEY, driver["id"])
 
 
 async def test_two_drivers_cannot_accept_the_same_ride(

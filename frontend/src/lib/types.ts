@@ -21,6 +21,11 @@ export type RideStatus =
   | "COMPLETED"
   | "CANCELLED";
 
+export type RouteGeometry = {
+  type: "LineString";
+  coordinates: [number, number][];
+};
+
 export type Ride = {
   id: string;
   rider_id: string;
@@ -36,6 +41,8 @@ export type Ride = {
   estimated_duration_mins: number;
   estimated_fare: string | number;
   final_fare: string | number | null;
+  route_geometry?: RouteGeometry | null;
+  payment_status?: string | null;
   cancelled_by: string | null;
   cancellation_reason: string | null;
   requested_at: string;
@@ -57,6 +64,7 @@ export type RideEstimate = {
   estimated_duration_mins: number;
   estimated_fare: string | number;
   currency: string;
+  route_geometry: RouteGeometry;
 };
 
 export type DriverProfile = {
@@ -78,6 +86,16 @@ export type PaymentSummary = {
   status: string;
   created_at: string;
   updated_at: string;
+};
+
+export type Review = {
+  id: string;
+  ride_id: string;
+  reviewer_id: string;
+  reviewee_id: string;
+  rating: number;
+  comment: string | null;
+  created_at: string;
 };
 
 export type EventEnvelope<T = Record<string, unknown>> = {

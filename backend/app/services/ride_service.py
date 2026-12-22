@@ -15,8 +15,13 @@ from app.repositories.ride_repo import RideRepository
 from app.schemas.ride import RideCreateRequest, RideCancelRequest
 from app.services.payment_service import PaymentService
 from app.services.realtime_service import RealtimePublisher
+from app.services.routing_service import (
+    OSRMRoutingService,
+    RoutingService,
+    straight_line_route_geometry,
+)
+from app.services.ride_dispatch_service import RideOfferDispatcher
 from app.services.stripe_gateway import StripeGateway
-from app.utils.geo import estimate_trip
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,7 @@ class RideService:
         session: AsyncSession,
         geo: GeoRepository | None = None,
         gateway: StripeGateway | None = None,
+        routing: RoutingService | None = None,
     ) -> None:
         self.session = session
         self.rides = RideRepository(session)
@@ -44,6 +50,8 @@ class RideService:
         self.geo = geo
         self.payments = PaymentService(session, gateway or StripeGateway(), geo)
         self.realtime = RealtimePublisher(geo.redis) if geo is not None else None
+        self.routing = routing or OSRMRoutingService()
+        self.dispatcher = RideOfferDispatcher(geo, self.realtime) if geo is not None else None
 
     @staticmethod
     def _require_role(user: User, role: UserRole) -> None:
@@ -72,6 +80,7 @@ class RideService:
             "estimated_duration_mins": ride.estimated_duration_mins,
             "estimated_fare": ride.estimated_fare,
             "final_fare": ride.final_fare,
+            "route_geometry": ride.route_geometry,
             "cancelled_by": ride.cancelled_by.value if ride.cancelled_by else None,
             "cancellation_reason": ride.cancellation_reason,
             "requested_at": ride.requested_at,
@@ -85,11 +94,21 @@ class RideService:
     async def hydrate_response(self, ride: Ride) -> dict[str, object]:
         pickup_lat, pickup_lng = await self.rides.get_point_coordinates(ride, pickup=True)
         dropoff_lat, dropoff_lng = await self.rides.get_point_coordinates(ride, pickup=False)
+        route_geometry = ride.route_geometry
+        if route_geometry is None:
+            route_geometry = straight_line_route_geometry(
+                pickup_lat,
+                pickup_lng,
+                dropoff_lat,
+                dropoff_lng,
+            )
         ride._response_pickup_lat = pickup_lat
         ride._response_pickup_lng = pickup_lng
         ride._response_dropoff_lat = dropoff_lat
         ride._response_dropoff_lng = dropoff_lng
-        return self.ride_response(ride)
+        response = self.ride_response(ride)
+        response["route_geometry"] = route_geometry
+        return response
 
     async def request_ride(
         self,
@@ -101,18 +120,20 @@ class RideService:
         if active is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Rider already has an active ride")
 
-        estimate = estimate_trip(
+        route = await self.routing.estimate_route(
             payload.pickup.lat,
             payload.pickup.lng,
             payload.dropoff.lat,
             payload.dropoff.lng,
         )
+        estimate = route.estimate
         ride = await self.rides.create_ride(
             rider_id=rider.id,
             payload=payload,
             estimated_distance_km=estimate.estimated_distance_km,
             estimated_duration_mins=estimate.estimated_duration_mins,
             estimated_fare=estimate.estimated_fare,
+            route_geometry=route.route_geometry,
             status=RideStatus.PENDING_PAYMENT,
         )
         await self.rides.add_location_snapshot(
@@ -138,7 +159,26 @@ class RideService:
         ride = await self.rides.get_active_ride_for_user(user.id, user.role)
         if ride is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No active ride")
+        if ride.status == RideStatus.REQUESTED:
+            await self._redispatch_if_offer_timed_out(ride)
         return await self.hydrate_response(ride)
+
+    async def _redispatch_if_offer_timed_out(self, ride: Ride) -> None:
+        if self.geo is None or self.realtime is None or self.dispatcher is None:
+            return
+        try:
+            if not await self.realtime.claim_ride_redispatch(ride.id):
+                return
+            await self.realtime.close_ride_offers(ride.id, None)
+            pickup = await self.rides.get_point_coordinates(ride, pickup=True)
+            dropoff = await self.rides.get_point_coordinates(ride, pickup=False)
+            await self.dispatcher.dispatch(ride, pickup, dropoff)
+        except RedisError as exc:
+            logger.exception("Could not redispatch timed-out ride offers")
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Ride offer dispatch is unavailable",
+            ) from exc
 
     async def get_history(
         self,
@@ -300,7 +340,7 @@ class RideService:
         if ride is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Ride not found")
         self._check_transition(ride, driver, RideStatus.COMPLETED)
-        await self.payments.capture_for_completed_ride(ride)
+        payment = await self.payments.capture_for_completed_ride(ride)
         updated = await self.rides.transition_status(
             ride_id,
             RideStatus.IN_PROGRESS,
@@ -315,6 +355,7 @@ class RideService:
         await self.session.commit()
         await self.session.refresh(updated)
         response = await self.hydrate_response(updated)
+        response["payment_status"] = payment.status.value
         await self._publish_status(updated, response)
         return response
 
@@ -340,7 +381,47 @@ class RideService:
         ):
             raise HTTPException(status.HTTP_409_CONFLICT, "Ride cannot be cancelled in its current state")
 
-        await self.payments.release_for_cancelled_ride(ride)
+        requeue = actor == CancellationActor.DRIVER and ride.status in (
+            RideStatus.ACCEPTED,
+            RideStatus.DRIVER_ARRIVED,
+        )
+        if not requeue:
+            await self.payments.release_for_cancelled_ride(ride)
+        if requeue:
+            previous_driver_id = ride.driver_id
+            updated = await self.rides.transition_status(
+                ride_id,
+                ride.status,
+                RideStatus.REQUESTED,
+                driver_id=None,
+                accepted_at=None,
+                arrived_at=None,
+            )
+            if updated is None:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Ride transition conflict")
+            lat, lng = await self._ride_pickup_coordinates(updated)
+            await self.rides.add_location_snapshot(updated.id, lat, lng, "REQUESTED")
+            driver = await self.session.get(User, previous_driver_id) if previous_driver_id else None
+            if driver is not None:
+                await self._restore_driver(driver)
+            await self.session.commit()
+            await self.session.refresh(updated)
+            response = await self.hydrate_response(updated)
+            await self._publish_status(updated, response)
+            if self.realtime is not None:
+                try:
+                    await self.realtime.close_ride_offers(updated.id, None)
+                    if self.dispatcher is not None:
+                        dropoff = await self.rides.get_point_coordinates(updated, pickup=False)
+                        await self.dispatcher.dispatch(updated, (lat, lng), dropoff)
+                except RedisError as exc:
+                    logger.exception("Could not dispatch requeued ride offers")
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Ride offer dispatch is unavailable",
+                    ) from exc
+            return response
+
         updated = await self.rides.transition_status(
             ride_id,
             ride.status,

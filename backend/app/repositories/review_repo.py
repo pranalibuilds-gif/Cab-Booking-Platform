@@ -16,6 +16,18 @@ class ReviewRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def get_by_ride_and_reviewer(
+        self,
+        ride_id: uuid.UUID,
+        reviewer_id: uuid.UUID,
+    ) -> Review | None:
+        return await self.session.scalar(
+            select(Review).where(
+                Review.ride_id == ride_id,
+                Review.reviewer_id == reviewer_id,
+            )
+        )
+
     async def create_review_and_update_rating(
         self,
         *,

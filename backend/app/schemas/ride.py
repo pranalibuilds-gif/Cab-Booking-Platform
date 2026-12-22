@@ -56,6 +56,8 @@ class RideResponse(BaseModel):
     estimated_duration_mins: float
     estimated_fare: Decimal
     final_fare: Decimal | None
+    route_geometry: dict[str, object] | None = None
+    payment_status: str | None = None
     cancelled_by: str | None
     cancellation_reason: str | None
     requested_at: datetime
@@ -107,6 +109,7 @@ class RideEstimateResponse(BaseModel):
     estimated_duration_mins: float
     estimated_fare: Decimal
     currency: str
+    route_geometry: dict[str, object]
 
 
 class DriverLocationUpdateRequest(CoordinatePoint):

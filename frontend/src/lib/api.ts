@@ -6,6 +6,7 @@ import type {
   Ride,
   RideBooking,
   RideEstimate,
+  Review,
   TokenPair,
   User,
   UserRole,
@@ -191,6 +192,8 @@ export const api = {
       method: "POST",
       body: jsonBody({ rating, comment: comment || null }),
     }),
+  myReview: (rideId: string) =>
+    request<Review | null>(`/api/rides/${rideId}/reviews/me`),
   driverProfile: () => request<DriverProfile>("/api/drivers/profile/me"),
   createDriverProfile: (input: {
     vehicle_make: string;

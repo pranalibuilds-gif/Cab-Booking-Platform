@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { Coordinate } from "@/lib/types";
+import type { Coordinate, RouteGeometry } from "@/lib/types";
 
 const RideMap = dynamic(() => import("@/components/RideMap"), {
   ssr: false,
@@ -18,11 +18,13 @@ export function MapPanel({
   markers,
   onPick,
   interactive = true,
+  routeGeometry,
 }: {
   center: Coordinate;
   markers: MapMarker[];
   onPick?: (point: Coordinate) => void;
   interactive?: boolean;
+  routeGeometry?: RouteGeometry | null;
 }) {
   return (
     <RideMap
@@ -30,6 +32,7 @@ export function MapPanel({
       markers={markers}
       onPick={onPick}
       interactive={interactive}
+      routeGeometry={routeGeometry}
     />
   );
 }

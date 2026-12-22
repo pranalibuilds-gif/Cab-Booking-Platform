@@ -143,6 +143,7 @@ class GeoRepository:
         lng: float,
         radius_km: float = 5.0,
         limit: int = 10,
+        excluded_driver_ids: set[uuid.UUID] | None = None,
     ) -> list[NearbyDriverLocation]:
         if radius_km <= 0 or limit <= 0:
             return []
@@ -169,15 +170,18 @@ class GeoRepository:
         for item, is_available, heartbeat in zip(nearby, available_results, heartbeats, strict=True):
             driver_id_text, distance_km, (driver_lng, driver_lat) = item
             driver_id = str(driver_id_text)
+            parsed_driver_id = uuid.UUID(driver_id)
             if heartbeat is None:
                 stale_ids.append(driver_id)
                 continue
             if not is_available:
                 continue
+            if excluded_driver_ids and parsed_driver_id in excluded_driver_ids:
+                continue
             if len(results) < limit:
                 results.append(
                     NearbyDriverLocation(
-                        driver_id=uuid.UUID(driver_id),
+                        driver_id=parsed_driver_id,
                         distance_km=float(distance_km),
                         lat=float(driver_lat),
                         lng=float(driver_lng),

@@ -2,7 +2,7 @@
 
 import "leaflet/dist/leaflet.css";
 import { useEffect, useRef } from "react";
-import type { Coordinate } from "@/lib/types";
+import type { Coordinate, RouteGeometry } from "@/lib/types";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 import type { MapMarker } from "@/components/MapPanel";
 
@@ -11,11 +11,13 @@ export default function RideMap({
   markers,
   onPick,
   interactive,
+  routeGeometry,
 }: {
   center: Coordinate;
   markers: MapMarker[];
   onPick?: (point: Coordinate) => void;
   interactive: boolean;
+  routeGeometry?: RouteGeometry | null;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -95,7 +97,18 @@ export default function RideMap({
           .addTo(layers);
         points.push([marker.lat, marker.lng]);
       }
-      if (points.length > 1) {
+      const routePoints = routeGeometry?.type === "LineString"
+        ? routeGeometry.coordinates
+          .filter(([lng, lat]) => Number.isFinite(lat) && Number.isFinite(lng))
+          .map(([lng, lat]) => [lat, lng] as [number, number])
+        : [];
+      if (routePoints.length > 1) {
+        L.polyline(routePoints, {
+          color: "#7d5cff",
+          weight: 4,
+          opacity: 0.9,
+        }).addTo(layers);
+      } else if (points.length > 1) {
         L.polyline(points, {
           color: "#7d5cff",
           weight: 3,
@@ -107,7 +120,7 @@ export default function RideMap({
     return () => {
       cancelled = true;
     };
-  }, [markers]);
+  }, [markers, routeGeometry]);
 
   useEffect(() => {
     mapRef.current?.getContainer().classList.toggle("map-readonly", !interactive);

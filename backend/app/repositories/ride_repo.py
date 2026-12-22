@@ -34,6 +34,7 @@ class RideRepository:
         estimated_distance_km: float,
         estimated_duration_mins: float,
         estimated_fare,
+        route_geometry: dict | None = None,
         status: RideStatus = RideStatus.REQUESTED,
     ) -> Ride:
         ride = Ride(
@@ -46,6 +47,7 @@ class RideRepository:
             estimated_distance_km=estimated_distance_km,
             estimated_duration_mins=estimated_duration_mins,
             estimated_fare=estimated_fare,
+            route_geometry=route_geometry,
         )
         self.session.add(ride)
         await self.session.flush()

@@ -16,6 +16,7 @@ from app.core.database import async_sessionmaker_factory
 from app.models.driver import DriverProfile
 from app.models.ride import Ride
 from app.models.user import User
+from app.services.realtime_service import RealtimePublisher
 from app.services.stripe_gateway import get_stripe_gateway
 
 
@@ -103,6 +104,22 @@ def receive_json(websocket, timeout: float = 5.0) -> dict:
         raise message
     websocket._raise_on_close(message)
     return json.loads(message["text"])
+
+
+async def test_offer_timeout_allows_only_one_redispatch_claim(redis_client):
+    publisher = RealtimePublisher(redis_client)
+    ride_id = uuid.uuid4()
+
+    await publisher.dispatch_ride_offers(
+        ride_id=ride_id,
+        candidate_driver_ids=[],
+        payload={"ride_id": str(ride_id)},
+    )
+    assert not await publisher.claim_ride_redispatch(ride_id)
+
+    await redis_client.delete(f"ride:offer_deadline:{ride_id}")
+    assert await publisher.claim_ride_redispatch(ride_id)
+    assert not await publisher.claim_ride_redispatch(ride_id)
 
 
 @pytest.mark.asyncio

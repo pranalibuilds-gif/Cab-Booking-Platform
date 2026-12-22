@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from geoalchemy2 import Geometry
-from sqlalchemy import DateTime, Enum, Float, ForeignKey, Index, Numeric, String, func
+from sqlalchemy import DateTime, Enum, Float, ForeignKey, Index, JSON, Numeric, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,6 +49,7 @@ class Ride(Base):
     estimated_duration_mins: Mapped[float] = mapped_column(Float, nullable=False)
     estimated_fare: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     final_fare: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    route_geometry: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cancelled_by: Mapped[CancellationActor | None] = mapped_column(
         Enum(CancellationActor, name="cancellation_actor"), nullable=True
     )

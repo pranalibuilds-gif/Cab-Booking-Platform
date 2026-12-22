@@ -36,6 +36,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/cab_booking
       REDIS_URL: redis://redis:6379/0
+      OSRM_URL: ${OSRM_URL:-}
+      OFFER_TIMEOUT_SECS: ${OFFER_TIMEOUT_SECS:-20}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     ports:
       - "8000:8000"

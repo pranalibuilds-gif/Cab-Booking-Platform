@@ -4,7 +4,15 @@ import { useState } from "react";
 import { Star } from "lucide-react";
 import { api } from "@/lib/api";
 
-export function RatingForm({ rideId, person }: { rideId: string; person: string }) {
+export function RatingForm({
+  rideId,
+  person,
+  onSubmitted,
+}: {
+  rideId: string;
+  person: string;
+  onSubmitted?: () => void;
+}) {
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
   const [done, setDone] = useState(false);
@@ -18,6 +26,7 @@ export function RatingForm({ rideId, person }: { rideId: string; person: string 
     try {
       await api.submitReview(rideId, rating, comment);
       setDone(true);
+      onSubmitted?.();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not submit rating");
     } finally {

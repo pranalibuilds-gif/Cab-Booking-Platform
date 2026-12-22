@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     road_factor: float = Field(default=1.3, gt=0)
     avg_speed_kmh: float = Field(default=30.0, gt=0)
+    osrm_url: str = ""
+    offer_timeout_secs: int = Field(default=20, ge=1)
     base_fare: Decimal = Field(default=Decimal("2.50"), ge=0)
     per_km_rate: Decimal = Field(default=Decimal("1.25"), ge=0)
     per_minute_rate: Decimal = Field(default=Decimal("0.25"), ge=0)

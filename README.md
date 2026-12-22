@@ -45,7 +45,7 @@ The tests use an outer database transaction and roll it back after each test. Do
 
 The API also provides:
 
-- `POST /api/rides/estimate` for a Haversine distance adjusted by `ROAD_FACTOR`, duration estimated with `AVG_SPEED_KMH`, and a Decimal fare using the `BASE_FARE`, `PER_KM_RATE`, `PER_MINUTE_RATE`, `MINIMUM_FARE`, and `FARE_CURRENCY` settings.
+- `POST /api/rides/estimate` for an OSRM road distance, duration, and GeoJSON route when `OSRM_URL` is configured; otherwise it falls back to Haversine distance adjusted by `ROAD_FACTOR` and `AVG_SPEED_KMH`. Fares use `BASE_FARE`, `PER_KM_RATE`, `PER_MINUTE_RATE`, `MINIMUM_FARE`, and `FARE_CURRENCY`.
 - `POST /api/drivers/availability` to set a verified driver's online status; the initial GPS coordinates are optional.
 - `POST /api/drivers/location` to refresh Redis GEO coordinates and the presence heartbeat; PostGIS location snapshots are throttled by `DRIVER_LOCATION_DB_SYNC_SECONDS`.
 - `GET /api/drivers/nearby?lat=...&lng=...` for distance-sorted online drivers with fresh heartbeat keys.
@@ -54,7 +54,7 @@ Redis stores GPS points as `(longitude, latitude)`. Nearby queries remove GEO an
 
 ## Phase 5: payment authorization and capture
 
-Ride requests create a `PENDING_PAYMENT` ride and a Stripe PaymentIntent configured for manual capture. The rider confirms the PaymentIntent using the returned `client_secret`; only after Stripe's `payment_intent.amount_capturable_updated` webhook is verified does the ride transition to `REQUESTED` and become available for driver acceptance. Completion captures the authorization, while eligible cancellations release it.
+Ride requests create a `PENDING_PAYMENT` ride and a Stripe PaymentIntent configured for manual capture. The rider confirms the PaymentIntent using the returned `client_secret`; only after Stripe's `payment_intent.amount_capturable_updated` webhook is verified does the ride transition to `REQUESTED` and become available for driver acceptance. Webhook event IDs are persisted to prevent duplicate processing. Completion captures the authorization, while eligible rider cancellations release it; a driver cancellation before trip start requeues the ride. `OFFER_TIMEOUT_SECS` controls how long an offer batch remains open before a subsequent active-ride poll dispatches to unoffered nearby drivers.
 
 Configure `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `STRIPE_CURRENCY` in `.env`. Register `POST /api/webhooks/stripe` as a Stripe webhook endpoint and subscribe it to `payment_intent.amount_capturable_updated`, `payment_intent.payment_failed`, and `payment_intent.canceled`. The webhook must be delivered with its original request body and `Stripe-Signature` header for signature verification. Payment summaries are available to ride participants at `GET /api/rides/{ride_id}/payment`.
 

@@ -15,6 +15,16 @@ class ReviewService:
         self.reviews = ReviewRepository(session)
         self.rides = RideRepository(session)
 
+    async def get_my_review(self, ride_id, reviewer: User):
+        ride = await self.rides.get_by_id(ride_id)
+        if ride is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Ride not found")
+        if reviewer.id not in (ride.rider_id, ride.driver_id):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Ride participant required")
+        if ride.status != RideStatus.COMPLETED:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Reviews require a completed ride")
+        return await self.reviews.get_by_ride_and_reviewer(ride_id, reviewer.id)
+
     async def submit_review(
         self,
         ride_id,

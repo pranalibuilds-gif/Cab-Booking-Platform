@@ -6,6 +6,7 @@ from app.models.ride_location_snapshot import RideLocationSnapshot
 from app.models.payment import Payment
 from app.models.review import Review
 from app.models.auth_session import AuthSession
+from app.models.webhook_event import WebhookEvent
 
 __all__ = [
     "Base",
@@ -16,4 +17,5 @@ __all__ = [
     "Payment",
     "Review",
     "AuthSession",
+    "WebhookEvent",
 ]

@@ -16,6 +16,7 @@ class PaymentStatus(str, enum.Enum):
     CAPTURED = "CAPTURED"
     CANCELLED = "CANCELLED"
     FAILED = "FAILED"
+    CAPTURE_FAILED = "CAPTURE_FAILED"
 
 
 class Payment(Base):
