@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from sqlalchemy import delete, select
 
-from app.api.deps import get_redis
 from app.core.config import get_settings
 from app.core.database import async_sessionmaker_factory
 from app.models.driver import DriverProfile

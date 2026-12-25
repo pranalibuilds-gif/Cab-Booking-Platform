@@ -4,11 +4,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.core.config import get_settings
 from app.schemas.geo import CoordinatePoint
 from app.utils.geo import haversine_km
 from datetime import datetime
-from decimal import Decimal
 from uuid import UUID
 
 

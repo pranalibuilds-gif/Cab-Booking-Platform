@@ -14,7 +14,7 @@ from app.core.security import (
     verify_password_async,
 )
 from app.models.auth_session import AuthSession
-from app.models.user import User, UserRole
+from app.models.user import User
 from app.repositories.user_repo import UserRepository
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
 

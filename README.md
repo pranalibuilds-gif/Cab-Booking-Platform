@@ -1,15 +1,25 @@
 # Cab Booking Platform
 
-## Phase 1
+Cab Booking Platform is a full-stack ride-booking demo with rider and driver workflows, live location updates, fare estimates, Stripe payment authorization, and ride history.
 
-Start the backing services and backend:
+## Architecture and local setup
+
+- `frontend/` is a Next.js App Router application.
+- `backend/` is a FastAPI service using SQLAlchemy, Alembic, PostgreSQL/PostGIS, Redis, and Stripe.
+- The frontend talks to the API over HTTP and authenticated WebSockets. Redis supports driver location/presence and cross-worker event delivery; PostgreSQL stores application records.
+- `docker compose up --build` starts the database, Redis, API, and frontend. It runs database migrations when the API container starts.
+
+Use Python 3.12+, Node.js, npm, and Docker Compose. Copy `.env.example` to `.env` and set Stripe test keys for payment testing; Stripe is not needed for non-payment flows. `OSRM_URL` is optional: without it, fare estimates use the configured local distance fallback.
 
 ```powershell
 Copy-Item .env.example .env
+# Set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY in .env for card testing.
 docker compose up --build
 ```
 
-Verify the stack:
+The Compose database is published on `localhost:5434`, Redis on `localhost:6379`, the API on `localhost:8000`, and the frontend on `localhost:3000`. `.env.example` lists the backend and browser-facing configuration; `NEXT_PUBLIC_*` values are embedded at frontend build time, so rebuild after changing them.
+
+## Phase 1: Verify the stack
 
 ```powershell
 docker compose ps
@@ -31,15 +41,20 @@ Passwords use Argon2 with hashing and verification offloaded from the event loop
 Run migrations and integration tests against a dedicated PostgreSQL/PostGIS test database:
 
 ```powershell
-Set-Location backend
-$env:DATABASE_URL = "postgresql+asyncpg://postgres:postgres@localhost:5433/cab_booking_test"
+$env:DATABASE_URL = "postgresql+asyncpg://postgres:postgres@localhost:5434/cab_booking_test"
 $env:TEST_DATABASE_URL = $env:DATABASE_URL
+$env:TEST_REDIS_URL = "redis://localhost:6379/1"
 $env:JWT_SECRET_KEY = "use-a-local-test-secret-at-least-32-characters"
-alembic upgrade head
-python -m pytest
+docker compose up -d --wait db redis
+docker compose exec db createdb -U postgres cab_booking_test
+Set-Location backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The tests use an outer database transaction and roll it back after each test. Do not point `TEST_DATABASE_URL` at a database containing data you need to preserve.
+The tests use an outer database transaction and roll it back after each test. Their Redis fixture flushes database 1 before and after each test, so reserve that Redis database for testing. Do not point `TEST_DATABASE_URL` at a database containing data you need to preserve.
 
 ## Phase 3: fares and live driver locations
 
@@ -89,7 +104,7 @@ Copy the `whsec_...` secret printed by `stripe listen` into `STRIPE_WEBHOOK_SECR
 ```powershell
 Copy-Item frontend/.env.example frontend/.env.local
 Set-Location frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -99,9 +114,20 @@ Set the `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`, and `NEXT_PUBLIC_STRIPE_PUB
 
 ```powershell
 Set-Location frontend
+npm ci
 npm run lint
 npm run typecheck
 npm run build
 ```
 
-The app's location pins are selected on the map and are not geocoded addresses. Driver availability requires a driver profile; use a verified driver account to receive offers. Never use the example database password or development JWT secret in a public deployment.
+### Backend checks and offline migration generation
+
+From `backend/`, use the project virtual environment created above:
+
+```powershell
+.\.venv\Scripts\python.exe -m compileall -q app alembic tests
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m alembic upgrade head --sql
+```
+
+The app's location pins are selected on the map and are not geocoded addresses. Driver availability requires a verified driver account to receive offers. In this MVP, newly created driver profiles currently default to verified; implement an actual verification/approval process before production use. Never use the example database password or development JWT secret in a public deployment.

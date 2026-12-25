@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_redis, require_role
 from app.core.database import get_db
-from app.models.ride import Ride
 from app.models.user import User, UserRole
 from app.repositories.geo_repo import GeoRepository
 from app.schemas.ride import (

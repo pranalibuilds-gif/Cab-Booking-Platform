@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 
 from geoalchemy2 import WKTElement
 from sqlalchemy import func, select, update

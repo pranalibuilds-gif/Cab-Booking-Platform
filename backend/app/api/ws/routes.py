@@ -12,7 +12,6 @@ from app.api.deps import get_redis
 from app.api.ws.manager import websocket_manager
 from app.core.database import get_db
 from app.core.security import TokenError, decode_token
-from app.models.driver import DriverProfile
 from app.models.user import User, UserRole
 from app.repositories.driver_repo import DriverRepository
 from app.repositories.geo_repo import GeoRepository
